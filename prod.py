@@ -37,6 +37,9 @@ class Component:
     serial: int
     quality: Quality
     defect_reason: str | None = None
+    variant: str = ""
+    machine: str = ""
+    timestamp: float = 0.0
 
 
 @dataclass
@@ -46,6 +49,9 @@ class Lighter:
     quality: Quality
     defect_reason: str | None = None
     packaged: bool = False
+    order_number: int = 0
+    order_name: str = ""
+    timestamp: float = 0.0
 
 
 class Station(ABC):
@@ -70,9 +76,18 @@ class ComponentMaker(Station):
         "Fit check outside acceptance range",
     )
 
-    def __init__(self, component_name: str, defect_rate: float = 0.04):
+    def __init__(
+        self,
+        component_name: str,
+        defect_rate: float = 0.04,
+        *,
+        variant: str = "",
+        machine_id: str = "",
+    ):
         super().__init__(f"Form {component_name}", defect_rate)
         self.component_name = component_name
+        self.variant = variant
+        self.machine_id = machine_id or f"FORM-{component_name.upper()}-01"
 
     def process(self, _item=None) -> Component:
         self.processed += 1
@@ -82,6 +97,9 @@ class ComponentMaker(Station):
             serial=self.processed,
             quality=Quality.DEFECTIVE if defective else Quality.PASS,
             defect_reason=random.choice(self.DEFECT_REASONS) if defective else None,
+            variant=self.variant,
+            machine=self.machine_id,
+            timestamp=time.time(),
         )
 
 
@@ -101,7 +119,13 @@ class AssemblyStation(Station):
     def __init__(self, defect_rate: float = 0.02):
         super().__init__("Lighter assembly", defect_rate)
 
-    def process(self, components: dict[str, Component]) -> Lighter:
+    def process(
+        self,
+        components: dict[str, Component],
+        *,
+        order_number: int = 0,
+        order_name: str = "Lighter",
+    ) -> Lighter:
         self.processed += 1
         defective = random.random() < self.defect_rate
         return Lighter(
@@ -109,6 +133,9 @@ class AssemblyStation(Station):
             components=components,
             quality=Quality.DEFECTIVE if defective else Quality.PASS,
             defect_reason="Assembly fit check failed" if defective else None,
+            order_number=order_number,
+            order_name=order_name,
+            timestamp=time.time(),
         )
 
 
@@ -220,9 +247,29 @@ class ProductionLine:
         "ignition module": "ignition",
     }
 
-    def __init__(self, telemetry: InfluxTelemetry | None = None):
+    def __init__(
+        self,
+        telemetry: InfluxTelemetry | None = None,
+        *,
+        order_number: int = 0,
+        order_name: str = "Lighter",
+        part_variants: dict[str, str] | None = None,
+        defect_multipliers: dict[str, float] | None = None,
+    ):
         self.telemetry = telemetry
-        self.makers = {name: ComponentMaker(name) for name in self.COMPONENT_NAMES}
+        self.order_number = order_number
+        self.order_name = order_name
+        part_variants = part_variants or {}
+        defect_multipliers = defect_multipliers or {}
+        self.makers = {
+            name: ComponentMaker(
+                name,
+                defect_rate=0.04 * defect_multipliers.get(name, 1.0),
+                variant=part_variants.get(name, ""),
+                machine_id=f"FORM-{name.upper().replace(' ', '-')}-{order_number or 1:02d}",
+            )
+            for name in self.COMPONENT_NAMES
+        }
         self.qcs = {name: QualityControl(name) for name in self.COMPONENT_NAMES}
         self.assembly = AssemblyStation()
         self.safety_inspection = SafetyInspection()
@@ -258,7 +305,13 @@ class ProductionLine:
         delay: CycleDelay,
     ) -> bool:
         self._emit(
-            {"type": "stage", "stage": key, "component": component},
+            {
+                "type": "stage",
+                "stage": key,
+                "component": component,
+                "order_number": self.order_number,
+                "order_name": self.order_name,
+            },
             callback,
         )
         wait_seconds = delay() if callable(delay) else delay
@@ -280,17 +333,21 @@ class ProductionLine:
                 "item": item,
                 "station": station,
                 "reason": reason,
+                "order_number": self.order_number,
+                "order_name": self.order_name,
                 **self._metrics(),
             },
             callback,
             write_telemetry=True,
         )
 
-    def _metrics(self) -> dict[str, int]:
+    def _metrics(self) -> dict[str, int | str]:
         return {
             "parts_produced": self.parts_produced,
             "shipped": len(self.shipped),
             "rejected": self.rejected,
+            "order_number": self.order_number,
+            "order_name": self.order_name,
         }
 
     def _make_good_component(
@@ -359,7 +416,11 @@ class ProductionLine:
 
                 if not self._stage("assembly", "lighter", stop_event, on_event, cycle_delay):
                     break
-                lighter = self.assembly.process(components)
+                lighter = self.assembly.process(
+                    components,
+                    order_number=self.order_number,
+                    order_name=self.order_name,
+                )
                 if not self._stage(
                     "safety", "lighter", stop_event, on_event, cycle_delay
                 ):
@@ -381,7 +442,7 @@ class ProductionLine:
                 packaged = self.packaging.process(inspected)
                 self.shipped.append(packaged)
                 self._emit(
-                    {"type": "shipped", **self._metrics()},
+                    {"type": "shipped", "lighter": packaged, **self._metrics()},
                     on_event,
                     write_telemetry=True,
                 )

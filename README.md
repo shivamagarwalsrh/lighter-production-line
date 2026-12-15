@@ -1,63 +1,82 @@
-# Ember Works — Lighter Production Line
+# Ember Works — Lighter Production Line and MES
 
-A Python simulation and operator HMI for a consumer-lighter assembly line. The
-dashboard and animation are a fresh visual design, not a reskin of the ball-pen
-example. This is a classroom simulation: it models abstract workcells and
-quality results, not fuel handling or real manufacturing parameters.
-
-## Production concept
-
-Four subassemblies feed the line: a shell, fuel chamber, valve, and ignition
-module. Each part is formed and inspected before the parts converge at lighter
-assembly. A final safety inspection rejects failed assemblies; accepted units
-are packaged and dispatched. The simulation marks defective parts and finished
-assemblies with a specific inspection reason.
+A Python simulation of a consumer-lighter production line, with a redesigned
+operator HMI and a Manufacturing Execution System (MES) work-order view. The
+simulation models abstract manufacturing and inspection stages; it does not
+model fuel handling or real manufacturing process parameters.
 
 ## Project files
 
-- `prod.py` — typed production model, quality gates, counters, and optional
-  InfluxDB 2.x telemetry.
-- `hmi.py` — operator interface with Start, Stop, and Reset controls, live
-  production metrics, active-workcell highlighting, and a rejection log.
-- `anim.py` — generates the animated line overview.
+The project keeps the same eight deliverable files as the ball-pen MES example:
+
+- `anim.py` — generate the lighter-line animation.
 - `lighter_production_line.gif` — generated production-line animation.
+- `hmi.py` — standalone operator HMI with Start, Stop, Reset, and live speed.
+- `mes.py` — work-order counters and lighter genealogy data.
+- `mes_hmi.py` — MES queue, quality log, traceability screen, and PDF report
+  download.
+- `prod.py` — production stations, defect checks, lighter assembly, and optional
+  InfluxDB telemetry.
+- `work_orders.py` — work-order model, component variant catalog, and saved
+  recipes.
 - `README.md` — setup and run instructions.
 
-## Run locally
+Saved recipes are written to `wo_presets.json` when the operator chooses
+**Save Recipe**.
 
-Python 3.10+ with Tk support is needed for the HMI. Matplotlib and Pillow are
-needed only to regenerate the GIF. From the project folder, create the
-environment and install the listed dependencies:
+## Setup
+
+Use Python 3.10+ with Tk support. Matplotlib and Pillow are required for
+generating the animation and MES PDF reports. From the project folder:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install matplotlib Pillow
+```
+
+In VS Code, select `.venv/bin/python` as the interpreter (Windows:
+`.venv\Scripts\python.exe`). Tkinter is included with most Python installers;
+it is not installed with pip. If `import tkinter` fails, use a Python build
+that includes Tcl/Tk.
+
+## Run
+
+Start the standalone production HMI:
+
+```bash
 python hmi.py
 ```
 
-In VS Code, select `.venv/bin/python` as the Python interpreter (on Windows,
-select `.venv\Scripts\python.exe`). Tkinter comes with most Python installers
-and is not a pip package; if `import tkinter` fails, install a Python build
-that includes Tcl/Tk. The HMI runs without InfluxDB when no telemetry settings
-are configured.
+Start the MES version:
 
-Run a short backend-only production batch:
+```bash
+python mes_hmi.py
+```
+
+In the MES window, configure up to six work orders, select a variant for each
+of the lighter's four subassemblies, then start the queue. Completed orders
+advance automatically. A stopped order remains queued so the operator can
+resume its remaining target. The line-speed slider adjusts pacing from 25% to
+200%, including while an order is running.
+
+Choose **Download PDF Report**, then select a destination. The report includes
+work-order progress, selected component recipes, the rejection log, and
+component-level genealogy/traceability.
+
+Run a short backend-only batch or regenerate the animation with:
 
 ```bash
 python prod.py
-```
-
-Regenerate the animation:
-
-```bash
 python anim.py
 ```
 
 ## InfluxDB and Grafana
 
-Telemetry is optional for local simulation. To meet the project dashboard
-requirement, run InfluxDB 2.x and Grafana (Docker required):
+Telemetry is optional. When configured, the HMI sends machine state, formed
+parts, rejects, and shipped units to an InfluxDB 2.x bucket. Start InfluxDB and
+Grafana with Docker. Replace the sample credentials before using these local
+containers:
 
 ```bash
 docker run -d --name lighter-influx \
@@ -74,20 +93,19 @@ docker run -d --name lighter-grafana \
   -p 3000:3000 grafana/grafana
 ```
 
-Use your own strong credentials/tokens. Configure the HMI process with the
-InfluxDB connection values before launching it:
+Set the connection values before launching either HMI:
 
 ```bash
 export INFLUX_URL=http://localhost:8086
 export INFLUX_TOKEN=change-this-token
 export INFLUX_ORG=lighter-lab
 export INFLUX_BUCKET=lighter-line
-python3 hmi.py
+python mes_hmi.py
 ```
 
-In Grafana, add an InfluxDB data source using the Flux query language, URL
-`http://localhost:8086`, organization `lighter-lab`, bucket `lighter-line`,
-and the same token. A time-series panel can use:
+In Grafana, configure an InfluxDB data source using the same URL, organization,
+bucket, and token, with the Flux query language. A shipped-units time-series
+panel can use:
 
 ```flux
 from(bucket: "lighter-line")
@@ -97,27 +115,10 @@ from(bucket: "lighter-line")
   |> aggregateWindow(every: 10s, fn: last, createEmpty: false)
 ```
 
-The backend sends `parts_produced`, `shipped`, `rejected`, and
-`machine_state` snapshots. InfluxDB write failures are shown as a line fault in
-the HMI instead of being silently ignored.
-
-## Controls and state
-
-- **Start** runs the simulated line on a worker thread while the HMI remains
-  responsive.
-- **Stop** requests a controlled stop between workcell operations.
-- **Reset** clears counters and the quality log when the line has stopped.
-- **Line speed** adjusts production pacing from 25% to 200% of the default,
-  including while the line is running. The new speed applies at the next stage.
-- A telemetry or runtime error changes the displayed state to **FAULT** and
-  shows the error in the line monitor.
-
 ## Assignment and AI-use note
 
-The implementation covers the backend, operator HMI, InfluxDB telemetry, and
-the Grafana dashboard path described in the Advanced Programming Project
-guidelines. Before submission, add your own project report and website, and
-document the AI assistance used: include relevant prompts and outputs in the
-appendix, describe how you tested and corrected generated code, and discuss
-benefits and limitations. The report, website, and student-specific submission
-documents are not included in this five-file code deliverable.
+The MES version demonstrates work orders, component variants, quality rejects,
+genealogy, HMI controls, optional InfluxDB telemetry, and report export. Add the
+project report and website required by the assignment separately. Disclose AI
+assistance in the report appendix with relevant prompts/outputs, testing and
+correction steps, and a discussion of benefits and limitations.
