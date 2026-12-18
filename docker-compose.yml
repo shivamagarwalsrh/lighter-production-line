@@ -1,0 +1,62 @@
+services:
+  influxdb:
+    image: influxdb:2.7
+    container_name: lighter-influxdb
+    restart: unless-stopped
+    ports:
+      - "8086:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: operator
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUX_PASSWORD:-lighter-local-password}
+      DOCKER_INFLUXDB_INIT_ORG: lighter-lab
+      DOCKER_INFLUXDB_INIT_BUCKET: lighter-line
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_TOKEN:-lighter-local-token}
+    volumes:
+      - influx-data:/var/lib/influxdb2
+    healthcheck:
+      test: ["CMD", "influx", "ping", "--host", "http://localhost:8086"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  lighter:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lighter
+    restart: unless-stopped
+    environment:
+      INFLUX_URL: http://influxdb:8086
+      INFLUX_TOKEN: ${INFLUX_TOKEN:-lighter-local-token}
+      INFLUX_ORG: lighter-lab
+      INFLUX_BUCKET: lighter-line
+      LIGHTER_TARGET: ""
+      LIGHTER_CYCLE_DELAY: "0.12"
+    depends_on:
+      influxdb:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:11.0.0
+    container_name: lighter-grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-lighter-local-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      INFLUX_TOKEN: ${INFLUX_TOKEN:-lighter-local-token}
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning/datasources/influxdb.yml:/etc/grafana/provisioning/datasources/influxdb.yml:ro
+      - ./grafana/provisioning/dashboards/dashboard.yml:/etc/grafana/provisioning/dashboards/dashboard.yml:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  influx-data:
+  grafana-data:

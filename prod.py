@@ -7,8 +7,11 @@ flammable materials or manufacturing process parameters.
 
 from __future__ import annotations
 
+import json
 import os
 import random
+import signal
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -159,13 +162,21 @@ class InfluxTelemetry:
         parts_produced: int,
         shipped: int,
         rejected: int,
+        station_metrics: dict[str, int] | None = None,
     ) -> None:
         timestamp = time.time_ns()
+        fields = {
+            "parts_produced": parts_produced,
+            "shipped": shipped,
+            "rejected": rejected,
+            **(station_metrics or {}),
+        }
+        numeric_fields = ",".join(
+            f"{name}={value}i" for name, value in fields.items()
+        )
         line = (
             "lighter_line,product=lighter "
-            f'machine_state="{state.value}",'
-            f"parts_produced={parts_produced}i,"
-            f"shipped={shipped}i,rejected={rejected}i {timestamp}"
+            f'machine_state="{state.value}",{numeric_fields} {timestamp}'
         )
         request = Request(
             self.write_url,
@@ -247,7 +258,29 @@ class ProductionLine:
                 self.parts_produced,
                 len(self.shipped),
                 self.rejected,
+                self._telemetry_metrics(),
             )
+
+    def _telemetry_metrics(self) -> dict[str, int]:
+        metrics = {
+            f"component_{self.STAGE_KEYS[name]}_formed": maker.processed
+            for name, maker in self.makers.items()
+        }
+        metrics.update(
+            {
+                f"component_{self.STAGE_KEYS[name]}_rejected": qc.rejected
+                for name, qc in self.qcs.items()
+            }
+        )
+        metrics.update(
+            {
+                "assembly_attempts": self.assembly.processed,
+                "safety_inspected": self.safety_inspection.processed,
+                "safety_rejected": self.safety_inspection.rejected,
+                "packaged": self.packaging.processed,
+            }
+        )
+        return metrics
 
     def _stage(
         self,
@@ -438,16 +471,26 @@ class ProductionLine:
 
 if __name__ == "__main__":
     random.seed(42)
-    line = ProductionLine()
+    target_value = os.environ.get("LIGHTER_TARGET", "5").strip()
+    target = int(target_value) if target_value else None
+    if target is not None and target < 0:
+        raise ValueError("LIGHTER_TARGET must not be negative")
+    cycle_delay = float(os.environ.get("LIGHTER_CYCLE_DELAY", "0.12"))
+    stop_event = threading.Event()
+    signal.signal(signal.SIGINT, lambda _signum, _frame: stop_event.set())
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: stop_event.set())
+    line = ProductionLine(telemetry=telemetry_from_environment())
 
-    class _NeverStop:
-        @staticmethod
-        def is_set() -> bool:
-            return False
+    def log_event(event: dict[str, object]) -> None:
+        if event.get("type") in {"metrics", "rejected", "shipped", "state", "fault"}:
+            print(json.dumps(event, sort_keys=True), flush=True)
 
-        @staticmethod
-        def wait(_delay: float) -> bool:
-            return False
-
-    line.run(_NeverStop(), target=5, cycle_delay=0)
+    line.run(
+        stop_event,
+        on_event=log_event,
+        target=target,
+        cycle_delay=cycle_delay,
+    )
+    if line.state is MachineState.FAULTED:
+        raise RuntimeError("Production line stopped in FAULTED state")
     print(line.report())

@@ -20,6 +20,10 @@ assemblies with a specific inspection reason.
 - `hmi.py` — operator interface with Start, Stop, and Reset controls, live
   production metrics, active-workcell highlighting, and a rejection log.
 - `anim.py` — generates the animated line overview.
+- `Dockerfile` and `docker-compose.yml` — headless lighter simulation,
+  InfluxDB, and Grafana services.
+- `grafana/dashboards/lighter-production.json` — provisioned eight-panel
+  production dashboard.
 - `lighter_production_line.gif` — generated production-line animation.
 - `README.md` — setup and run instructions.
 
@@ -54,52 +58,54 @@ Regenerate the animation:
 python anim.py
 ```
 
-## InfluxDB and Grafana
+## Docker, InfluxDB, and Grafana
 
-Telemetry is optional for local simulation. To meet the project dashboard
-requirement, run InfluxDB 2.x and Grafana (Docker required):
+Docker Compose starts three connected services: the lighter production
+simulation (`lighter`), InfluxDB 2.x, and Grafana. Grafana provisions its
+InfluxDB data source and the eight-panel dashboard automatically. The
+simulation runs continuously in the container; its production, quality, and
+line-state snapshots are written to InfluxDB.
 
-```bash
-docker run -d --name lighter-influx \
-  -p 8086:8086 \
-  -e DOCKER_INFLUXDB_INIT_MODE=setup \
-  -e DOCKER_INFLUXDB_INIT_USERNAME=operator \
-  -e DOCKER_INFLUXDB_INIT_PASSWORD=change-this-password \
-  -e DOCKER_INFLUXDB_INIT_ORG=lighter-lab \
-  -e DOCKER_INFLUXDB_INIT_BUCKET=lighter-line \
-  -e DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=change-this-token \
-  influxdb:2
+Set non-default credentials before the first start. The fallback values in
+Compose are for local development only:
 
-docker run -d --name lighter-grafana \
-  -p 3000:3000 grafana/grafana
+```powershell
+$env:INFLUX_TOKEN = "replace-with-a-long-random-token"
+$env:INFLUX_PASSWORD = "replace-with-a-strong-password"
+$env:GRAFANA_ADMIN_PASSWORD = "replace-with-a-strong-password"
+docker compose up --build -d
 ```
 
-Use your own strong credentials/tokens. Configure the HMI process with the
-InfluxDB connection values before launching it:
+Open Grafana at `http://localhost:3000` (username `admin`, password from
+`GRAFANA_ADMIN_PASSWORD`, defaulting to `lighter-local-admin`) and select the
+**Lighter Production Line** dashboard in the **Lighter Production** folder. It
+includes shipped-lighters trend, component formation by type, quality rejects
+by checkpoint, final safety pass rate, shipping rate, total components formed,
+assembly/packaging flow, and line state. InfluxDB is available at
+`http://localhost:8086`.
 
-```bash
-export INFLUX_URL=http://localhost:8086
-export INFLUX_TOKEN=change-this-token
-export INFLUX_ORG=lighter-lab
-export INFLUX_BUCKET=lighter-line
-python3 hmi.py
+Useful container commands:
+
+```powershell
+docker compose ps
+docker compose logs -f lighter
+docker compose down
 ```
 
-In Grafana, add an InfluxDB data source using the Flux query language, URL
-`http://localhost:8086`, organization `lighter-lab`, bucket `lighter-line`,
-and the same token. A time-series panel can use:
+The named volumes preserve InfluxDB and Grafana data when the containers stop.
+If you also want the desktop HMI to send telemetry, keep Compose running and
+set the following values in the HMI's shell before launching it:
 
-```flux
-from(bucket: "lighter-line")
-  |> range(start: -1h)
-  |> filter(fn: (r) => r._measurement == "lighter_line")
-  |> filter(fn: (r) => r._field == "shipped")
-  |> aggregateWindow(every: 10s, fn: last, createEmpty: false)
+```powershell
+$env:INFLUX_URL = "http://localhost:8086"
+$env:INFLUX_TOKEN = "replace-with-a-long-random-token"
+$env:INFLUX_ORG = "lighter-lab"
+$env:INFLUX_BUCKET = "lighter-line"
+python hmi.py
 ```
 
-The backend sends `parts_produced`, `shipped`, `rejected`, and
-`machine_state` snapshots. InfluxDB write failures are shown as a line fault in
-the HMI instead of being silently ignored.
+Use the same token entered before `docker compose up`. InfluxDB write failures
+are surfaced as line faults by the HMI and as errors in the container logs.
 
 ## Controls and state
 
